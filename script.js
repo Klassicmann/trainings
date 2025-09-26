@@ -3,12 +3,19 @@
 
 window.addEventListener('DOMContentLoaded', function () {
   try {
+  // ----------------------- Supabase Setup -----------------------
+  const supabaseUrl = 'https://spsqmfivtpnesuiofpow.supabase.co';
+  const supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNwc3FtZml2dHBuZXN1aW9mcG93Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTg5MTg4NzMsImV4cCI6MjA3NDQ5NDg3M30.mZeahK8Q8B3Ffr35dFplsZeC4gGm3gCaiurBJMentc8';
+  const supabase = window.supabase.createClient(supabaseUrl, supabaseKey);
+
   // ----------------------- State -----------------------
   let language = 'en'; // 'en' | 'fr'
   let cart = [];       // individual trainings
   let bundleCart = []; // bundles
   let selectedTraining = null; // for details modal
   let selectedBundle = null;   // for details modal
+  let showWelcomeForm = false;  // show welcome form on first visit (commented out for now)
+  let userInfo = { name: '', phone: '' }; // store user info
 
   // -------------------- Translations -------------------
   const t = {
@@ -71,7 +78,16 @@ window.addEventListener('DOMContentLoaded', function () {
       Name: 'Name',
       PreferredSchedule: 'Preferred schedule',
       CheckoutHint: 'Please confirm availability and schedule.',
-      levels: { Beginner: 'Beginner', Intermediate: 'Intermediate', Advanced: 'Advanced' }
+      levels: { Beginner: 'Beginner', Intermediate: 'Intermediate', Advanced: 'Advanced' },
+      // Welcome form
+      welcomeTitle: 'Welcome to THE NET!',
+      welcomeSubtitle: 'Please tell us a bit about yourself to get started',
+      welcomeName: 'Your Name',
+      welcomePhone: 'Phone Number',
+      welcomeSubmit: 'Get Started',
+      welcomeSkip: 'Skip for now',
+      welcomeSaving: 'Saving...',
+      welcomeError: 'Error saving data, but you can continue'
     },
     fr: {
       brandName: 'THE NET',
@@ -132,7 +148,16 @@ window.addEventListener('DOMContentLoaded', function () {
       Name: 'Nom',
       PreferredSchedule: 'Disponibilités',
       CheckoutHint: 'Veuillez confirmer la disponibilité et le calendrier.',
-      levels: { Beginner: 'Débutant', Intermediate: 'Intermédiaire', Advanced: 'Avancé' }
+      levels: { Beginner: 'Débutant', Intermediate: 'Intermédiaire', Advanced: 'Avancé' },
+      // Welcome form
+      welcomeTitle: 'Bienvenue chez THE NET!',
+      welcomeSubtitle: 'Parlez-nous un peu de vous pour commencer',
+      welcomeName: 'Votre Nom',
+      welcomePhone: 'Numéro de Téléphone',
+      welcomeSubmit: 'Commencer',
+      welcomeSkip: 'Passer pour maintenant',
+      welcomeSaving: 'Enregistrement...',
+      welcomeError: 'Erreur lors de la sauvegarde, mais vous pouvez continuer'
     }
   };
 
@@ -424,11 +449,71 @@ window.addEventListener('DOMContentLoaded', function () {
     }
   };
 
+  // ------------------- Supabase Functions ------------------------
+  const saveUserToDatabase = async (userData) => {
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .insert([
+          {
+            name: userData.name,
+            phone: userData.phone,
+            language: language,
+            created_at: new Date().toISOString(),
+            source: 'welcome_form'
+          }
+        ])
+        .select();
+
+      if (error) {
+        console.error('Error saving user to database:', error);
+        return { success: false, error };
+      }
+
+      console.log('User saved successfully:', data);
+      return { success: true, data };
+    } catch (err) {
+      console.error('Database error:', err);
+      return { success: false, error: err };
+    }
+  };
+
+  const trackUserInteraction = async (action, details = {}) => {
+    try {
+      const { data, error } = await supabase
+        .from('user_interactions')
+        .insert([
+          {
+            user_name: userInfo.name || 'Anonymous',
+            user_phone: userInfo.phone || null,
+            action: action,
+            details: details,
+            language: language,
+            created_at: new Date().toISOString()
+          }
+        ]);
+
+      if (error) {
+        console.error('Error tracking interaction:', error);
+      }
+    } catch (err) {
+      console.error('Tracking error:', err);
+    }
+  };
+
   // ------------------- Actions ------------------------
   const addCourse = (trainingId) => {
     const training = trainings.find((t) => t.id === trainingId);
     if (!training) return;
-    if (!cart.find((i) => i.id === training.id)) cart.push(training);
+    if (!cart.find((i) => i.id === training.id)) {
+      cart.push(training);
+      // Track course addition
+      trackUserInteraction('course_added_to_cart', { 
+        course_id: trainingId, 
+        course_name: training.title[language],
+        price: training.price 
+      });
+    }
     render();
     openCart();
   };
@@ -440,7 +525,16 @@ window.addEventListener('DOMContentLoaded', function () {
   const addBundle = (bundleId) => {
     const b = bundles.find((x) => x.id === bundleId);
     if (!b) return;
-    if (!bundleCart.find((i) => i.id === b.id)) bundleCart.push(b);
+    if (!bundleCart.find((i) => i.id === b.id)) {
+      bundleCart.push(b);
+      // Track bundle addition
+      trackUserInteraction('bundle_added_to_cart', { 
+        bundle_id: bundleId, 
+        bundle_name: b.title[language],
+        price: b.bundlePrice,
+        savings: b.savings 
+      });
+    }
     render();
     openCart();
   };
@@ -492,6 +586,16 @@ window.addEventListener('DOMContentLoaded', function () {
     const closing = tt.CheckoutHint;
     const text = `${messageTitle}\n${messageBody}\n${totalLine}${customerBlock ? `\n\n${customerBlock}` : ''}\n${closing}`;
     const url = `https://wa.me/${sanitized}?text=${encodeURIComponent(text)}`;
+    
+    // Track checkout attempt
+    trackUserInteraction('whatsapp_checkout_initiated', {
+      total_amount: totalPrice(),
+      courses_count: cart.length,
+      bundles_count: bundleCart.length,
+      courses: cart.map(c => ({ id: c.id, name: c.title[language], price: c.price })),
+      bundles: bundleCart.map(b => ({ id: b.id, name: b.title[language], price: b.bundlePrice }))
+    });
+    
     window.open(url, '_blank');
   };
 
@@ -641,6 +745,66 @@ window.addEventListener('DOMContentLoaded', function () {
           <p class="text-gray-500 text-xs mt-2">© ${year} ${tt.brandName}. ${tt.copyright}.</p>
         </div>
       </footer>
+    `;
+  };
+
+  const renderWhatsAppButton = () => {
+    const message = language === 'en' 
+      ? `Hello! I'm ${userInfo.name || 'interested in your training programs'}. Can you help me?`
+      : `Bonjour! Je suis ${userInfo.name || 'intéressé par vos programmes de formation'}. Pouvez-vous m'aider?`;
+    
+    const tooltip = language === 'en' ? 'Chat with us' : 'Discutez avec nous';
+    
+    return `
+      <a href="https://wa.me/237654118518?text=${encodeURIComponent(message)}" 
+         target="_blank" 
+         class="whatsapp-button"
+         aria-label="${tooltip}">
+        <div class="whatsapp-tooltip">${tooltip}</div>
+        <svg viewBox="0 0 24 24">
+          <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.890-5.335 11.893-11.893A11.821 11.821 0 0020.885 3.787"/>
+        </svg>
+      </a>
+    `;
+  };
+
+  const renderWelcomeForm = () => {
+    if (!showWelcomeForm) return '';
+    
+    const tt = t[language];
+    return `
+      <div class="welcome-modal" id="welcome-modal">
+        <div class="welcome-form">
+          <h3>${tt.welcomeTitle}</h3>
+          <p>${tt.welcomeSubtitle}</p>
+          <form id="welcome-form">
+            <div class="form-group">
+              <label class="form-label" for="welcome-name">${tt.welcomeName}</label>
+              <input 
+                type="text" 
+                id="welcome-name" 
+                class="form-input" 
+                placeholder="${tt.welcomeName}"
+                value="${userInfo.name}"
+                required
+              />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="welcome-phone">${tt.welcomePhone}</label>
+              <input 
+                type="tel" 
+                id="welcome-phone" 
+                class="form-input" 
+                placeholder="+237 6XX XXX XXX"
+                value="${userInfo.phone}"
+                required
+              />
+            </div>
+            <button type="submit" class="button primary">${tt.welcomeSubmit}</button>
+          </form>
+          <span class="skip-link" id="skip-welcome">${tt.welcomeSkip}</span>
+        </div>
+      </div>
     `;
   };
 
@@ -794,8 +958,10 @@ window.addEventListener('DOMContentLoaded', function () {
         ${renderBundlesSection()}
         ${renderCoursesSection()}
         ${renderFooter()}
+        ${renderWhatsAppButton()}
         ${renderCartModal()}
         ${renderDetailModal()}
+        ${renderWelcomeForm()}
       </div>
     `;
 
@@ -913,6 +1079,67 @@ window.addEventListener('DOMContentLoaded', function () {
       selectedBundle = null;
       updateDetailModal();
     });
+    // welcome form events
+    document.getElementById('welcome-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('welcome-name')?.value.trim();
+      const phone = document.getElementById('welcome-phone')?.value.trim();
+      
+      if (name && phone) {
+        // Show loading state
+        const submitBtn = document.getElementById('welcome-form').querySelector('button[type="submit"]');
+        const originalText = submitBtn.textContent;
+        const tt = t[language];
+        submitBtn.textContent = tt.welcomeSaving;
+        submitBtn.disabled = true;
+
+        userInfo.name = name;
+        userInfo.phone = phone;
+        
+        // Save to Supabase
+        const result = await saveUserToDatabase(userInfo);
+        
+        if (result.success) {
+          // Store in localStorage for future visits
+          localStorage.setItem('theNetUserInfo', JSON.stringify(userInfo));
+          showWelcomeForm = false;
+          render();
+          
+          // Track successful registration
+          await trackUserInteraction('user_registered', { name, phone });
+        } else {
+          // Handle error - still allow user to continue but show warning
+          console.warn('Failed to save to database, continuing with local storage');
+          localStorage.setItem('theNetUserInfo', JSON.stringify(userInfo));
+          showWelcomeForm = false;
+          render();
+        }
+        
+        // Reset button state
+        submitBtn.textContent = originalText;
+        submitBtn.disabled = false;
+      }
+    });
+
+    document.getElementById('skip-welcome')?.addEventListener('click', () => {
+      showWelcomeForm = false;
+      render();
+      
+      // Mark as skipped in localStorage
+      localStorage.setItem('theNetWelcomeSkipped', 'true');
+    });
+  }
+
+  // -------------------- Initial Setup ------------------
+  // Check if user has already provided info or skipped
+  const savedUserInfo = localStorage.getItem('theNetUserInfo');
+  const welcomeSkipped = localStorage.getItem('theNetWelcomeSkipped');
+  
+  if (savedUserInfo) {
+    userInfo = JSON.parse(savedUserInfo);
+    showWelcomeForm = false;
+  } else if (welcomeSkipped) {
+    showWelcomeForm = false;
   }
 
   // initial render
